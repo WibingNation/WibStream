@@ -1,4 +1,4 @@
-package com.wibstream.app
+package com.streamtorrent.app
 
 import android.content.Context
 import androidx.room.Dao
