@@ -127,7 +127,7 @@ class TorrentEngine(context: Context) {
             activeTitle = titleHint
         )
         val params = AddTorrentParams.parseMagnetUri(magnetUri)
-        params.savePath(saveDir.absolutePath)
+        params.savePath = saveDir.absolutePath
         params.flags = TorrentFlags.SEQUENTIAL_DOWNLOAD
         session.swig().async_add_torrent(params.swig())
     }
