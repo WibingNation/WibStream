@@ -116,21 +116,39 @@ class TorrentEngine(context: Context) {
         session.start()
     }
 
-    fun startMagnet(magnetUri: String, titleHint: String = "") {
-        if (!magnetUri.startsWith("magnet:?")) {
+fun startMagnet(magnetUri: String, titleHint: String = "") {
+        val cleanUri = magnetUri.trim()
+        if (!cleanUri.startsWith("magnet:?")) {
             _state.value = _state.value.copy(status = "Invalid magnet link")
             return
         }
         _state.value = StreamUiState(
             status = "Connecting to peers...",
-            activeMagnet = magnetUri,
+            activeMagnet = cleanUri,
             activeTitle = titleHint
         )
-        val params = AddTorrentParams.parseMagnetUri(magnetUri)
-        params.savePath = saveDir.absolutePath
-        params.flags = TorrentFlags.SEQUENTIAL_DOWNLOAD
-        session.swig().async_add_torrent(params.swig())
-    }
+        try {
+            if (!session.isRunning) {
+                session.start()
+            }
+            if (!saveDir.exists()) {
+                saveDir.mkdirs()
+            }
+            val params = AddTorrentParams.parseMagnetUri(cleanUri)
+            params.savePath = saveDir.absolutePath
+            params.flags = TorrentFlags.SEQUENTIAL_DOWNLOAD
+            val swigSession = session.swig()
+            if (swigSession == null) {
+                _state.value = _state.value.copy(status = "Error: torrent engine not ready")
+                return
+            }
+            swigSession.async_add_torrent(params.swig())
+        } catch (e: Exception) {
+            _state.value = _state.value.copy(
+                status = "Error: ${e.message ?: e.javaClass.simpleName}"
+            )
+        }
+     }
 
     fun refreshStats() {
         val handle = activeHandle ?: return
