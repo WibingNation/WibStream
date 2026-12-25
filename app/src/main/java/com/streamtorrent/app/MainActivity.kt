@@ -551,8 +551,20 @@ private fun PlayerScreen(
     onSelectEpisode: (Int) -> Unit
 ) {
     val context = LocalContext.current
-    val exoPlayer = remember { ExoPlayer.Builder(context).build() }
+    val exoPlayer = remember {
+    val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            /* minBufferMs = */ 15_000,
+            /* maxBufferMs = */ 60_000,
+            /* bufferForPlaybackMs = */ 1_500,
+            /* bufferForPlaybackAfterRebufferMs = */ 3_000
+        )
+        .build()
 
+    ExoPlayer.Builder(context)
+        .setLoadControl(loadControl)
+        .build()
+}
     DisposableEffect(Unit) {
         onDispose { exoPlayer.release() }
     }
