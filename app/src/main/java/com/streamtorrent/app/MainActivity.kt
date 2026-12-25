@@ -1,5 +1,9 @@
 package com.streamtorrent.app
 
+import android.net.Uri
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import java.io.File
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -973,41 +977,152 @@ private fun PlayerScreen(
 }
 
 @Composable
-private fun AddMagnetDialog(
-    onDismiss: () -> Unit,
-    onSubmit: (title: String, magnet: String) -> Unit
+private fun PlayerScreen(
+    uiState: StreamUiState,
+    onSelectEpisode: (Int) -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var magnet by remember { mutableStateOf("") }
+    val context = LocalContext.current
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Add Magnet Link") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Title (optional)") },
-                    singleLine = true
+    fun openInVlc(rawUrl: String) {
+        try {
+            val fileUri = Uri.parse(rawUrl)
+            val contentUri = if (fileUri.scheme == "file" && fileUri.path != null) {
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    File(fileUri.path!!)
                 )
-                OutlinedTextField(
-                    value = magnet,
-                    onValueChange = { magnet = it },
-                    label = { Text("magnet:? link") },
-                    singleLine = true
+            } else {
+                fileUri
+            }
+
+            val vlcIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "video/*")
+                setPackage("org.videolan.vlc")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+            try {
+                context.startActivity(vlcIntent)
+            } catch (_: Exception) {
+                // Fallback: let Android open any installed video player
+                val chooser = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(contentUri, "video/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(chooser, "Open video with"))
+            }
+        } catch (e: Exception) {
+            Toast.makeText(
+                context,
+                "Could not open VLC: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            color = WibCard,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = uiState.activeTitle.ifEmpty { "No active stream" },
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
-            }
-        },
-        confirmButton = {
-            Button(onClick = { onSubmit(title.trim(), magnet.trim()) }) {
-                Text("Stream")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                LinearProgressIndicator(
+                    progress = { uiState.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = WibAccent
+                )
+                Text(
+                    text = "${uiState.status}  •  ${uiState.downloadRateKbs} KB/s",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.LightGray
+                )
+                Button(
+                    onClick = {
+                        val url = uiState.streamUrl
+                        if (url.isNullOrBlank()) {
+                            Toast.makeText(
+                                context,
+                                "Waiting for metadata / download to start first...",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            openInVlc(url)
+                        }
+                    },
+                    enabled = !uiState.streamUrl.isNullOrBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = WibAccent),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (!uiState.streamUrl.isNullOrBlank()) {
+                            "Open in VLC"
+                        } else {
+                            "Waiting for file..."
+                        }
+                    )
+                }
             }
         }
-    )
+
+        if (uiState.files.size > 1) {
+            Text(
+                text = "Files / Episodes",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(uiState.files, key = { it.index }) { file ->
+                    val isSelected = file.index == uiState.selectedIndex
+                    Surface(
+                        color = if (isSelected) Color(0xFF132D3B) else WibCard,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectEpisode(file.index) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = file.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                                color = if (isSelected) WibAccent else Color.White
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${file.sizeMb} MB",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.Gray
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
