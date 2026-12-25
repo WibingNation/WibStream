@@ -3,9 +3,11 @@ package com.streamtorrent.app
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.libtorrent4j.AddTorrentParams
 import org.libtorrent4j.AlertListener
 import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionManager
+import org.libtorrent4j.TorrentFlags
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.alerts.AddTorrentAlert
 import org.libtorrent4j.alerts.Alert
@@ -13,9 +15,20 @@ import org.libtorrent4j.alerts.AlertType
 import org.libtorrent4j.alerts.MetadataReceivedAlert
 import java.io.File
 
+data class TorrentFileItem(
+    val index: Int,
+    val name: String,
+    val sizeMb: Long,
+    val relativePath: String
+)
+
 data class StreamUiState(
     val status: String = "Idle — paste a magnet link",
+    val activeTitle: String = "",
+    val activeMagnet: String = "",
     val fileName: String = "",
+    val selectedIndex: Int = -1,
+    val files: List<TorrentFileItem> = emptyList(),
     val progress: Float = 0f,
     val downloadRateKbs: Int = 0,
     val streamUrl: String? = null
@@ -31,6 +44,8 @@ class TorrentEngine(context: Context) {
     private val _state = MutableStateFlow(StreamUiState())
     val state: StateFlow<StreamUiState> = _state
 
+    private val videoExtensions = setOf("mp4", "mkv", "webm", "avi", "mov")
+
     private val listener = object : AlertListener {
         override fun types(): IntArray = intArrayOf(
             AlertType.ADD_TORRENT.swig(),
@@ -42,42 +57,57 @@ class TorrentEngine(context: Context) {
             when (alert) {
                 is AddTorrentAlert -> {
                     activeHandle = alert.handle()
-                    alert.handle().setFlags(alert.handle().flags().or_(org.libtorrent4j.TorrentFlags.SEQUENTIAL_DOWNLOAD))
+                    alert.handle().setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
                     _state.value = _state.value.copy(status = "Fetching metadata...")
                 }
                 is MetadataReceivedAlert -> {
                     val handle = alert.handle()
                     val info = handle.torrentFile() ?: return
-                    val files = info.files()
+                    val fs = info.files()
 
-                    // Pick the largest file (usually the video)
-                    var bestIndex = 0
-                    var bestSize = -1L
-                    for (i in 0 until files.numFiles()) {
-                        val size = files.fileSize(i)
-                        if (size > bestSize) {
-                            bestSize = size
-                            bestIndex = i
-                        }
+                    val list = mutableListOf<TorrentFileItem>()
+                    for (i in 0 until fs.numFiles()) {
+                        val relPath = fs.filePath(i)
+                        val file = File(relPath)
+                        val sizeMb = fs.fileSize(i) / (1024L * 1024L)
+                        list.add(TorrentFileItem(i, file.name, sizeMb, relPath))
                     }
 
-                    // Prioritize only the selected video file
-                    val priorities = Array(files.numFiles()) { idx ->
-                        if (idx == bestIndex) Priority.TOP_PRIORITY else Priority.IGNORE
+                    val videoList = list.filter {
+                        it.name.substringAfterLast('.', "").lowercase() in videoExtensions
                     }
-                    handle.prioritizeFiles(priorities)
-                    handle.setFlags(handle.flags().or_(org.libtorrent4j.TorrentFlags.SEQUENTIAL_DOWNLOAD))
+                    val defaultFile = (videoList.ifEmpty { list }).maxByOrNull { it.sizeMb } ?: return
 
-                    val videoFile = File(saveDir, files.filePath(bestIndex))
-                    server.currentFile = videoFile
                     _state.value = _state.value.copy(
-                        status = "Buffering sequentially...",
-                        fileName = videoFile.name,
-                        streamUrl = server.streamUrl()
+                        activeTitle = info.name(),
+                        files = videoList.ifEmpty { list }
                     )
+                    selectFile(defaultFile.index)
                 }
             }
         }
+    }
+
+    fun selectFile(fileIndex: Int) {
+        val handle = activeHandle ?: return
+        val info = handle.torrentFile() ?: return
+        val fs = info.files()
+        if (fileIndex < 0 || fileIndex >= fs.numFiles()) return
+
+        val priorities = Array(fs.numFiles()) { idx ->
+            if (idx == fileIndex) Priority.TOP_PRIORITY else Priority.IGNORE
+        }
+        handle.prioritizeFiles(priorities)
+        handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+
+        val videoFile = File(saveDir, fs.filePath(fileIndex))
+        server.currentFile = videoFile
+        _state.value = _state.value.copy(
+            status = "Buffering sequentially...",
+            fileName = videoFile.name,
+            selectedIndex = fileIndex,
+            streamUrl = "${server.streamUrl()}?i=$fileIndex"
+        )
     }
 
     fun start() {
@@ -86,13 +116,20 @@ class TorrentEngine(context: Context) {
         session.start()
     }
 
-    fun startMagnet(magnetUri: String) {
+    fun startMagnet(magnetUri: String, titleHint: String = "") {
         if (!magnetUri.startsWith("magnet:?")) {
             _state.value = _state.value.copy(status = "Invalid magnet link")
             return
         }
-        _state.value = StreamUiState(status = "Connecting to peers...")
-        session.download(magnetUri, saveDir)
+        _state.value = StreamUiState(
+            status = "Connecting to peers...",
+            activeMagnet = magnetUri,
+            activeTitle = titleHint
+        )
+        val params = AddTorrentParams.parseMagnetUri(magnetUri)
+        params.savePath(saveDir.absolutePath)
+        params.flags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+        session.swig().asyncAddTorrent(params.swig())
     }
 
     fun refreshStats() {
