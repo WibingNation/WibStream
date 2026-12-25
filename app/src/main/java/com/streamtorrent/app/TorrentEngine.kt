@@ -128,8 +128,8 @@ class TorrentEngine(context: Context) {
         )
         val params = AddTorrentParams.parseMagnetUri(magnetUri)
         params.savePath(saveDir.absolutePath)
-        params.flags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
-        session.swig().asyncAddTorrent(params.swig())
+        params.flags = TorrentFlags.SEQUENTIAL_DOWNLOAD
+        session.swig().async_add_torrent(params.swig())
     }
 
     fun refreshStats() {
