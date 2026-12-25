@@ -4,18 +4,23 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -27,6 +32,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -371,7 +377,7 @@ private fun HomeScreen(
         if (items.isEmpty()) {
             item {
                 Text(
-                    text = "Tap Search to find anime on Nyaa, or tap + Magnet above to add a link directly.",
+                    text = "Tap Search to find anime or movies, or tap + Magnet above to add a link directly.",
                     color = Color.Gray,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
@@ -447,10 +453,24 @@ private fun SearchScreen(
 ) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
+    var sources by remember { mutableStateOf(FeedClient.defaultSources) }
     var selectedSource by remember { mutableStateOf(FeedClient.defaultSources.first()) }
+    var jackettHost by remember { mutableStateOf("127.0.0.1:9117") }
+    var jackettApiKey by remember { mutableStateOf("") }
+    var useJackettChip by remember { mutableStateOf(false) }
+    var saveToHidden by remember { mutableStateOf(false) }
+    var followedShows by remember { mutableStateOf(setOf<String>()) }
+    var showManageSources by remember { mutableStateOf(false) }
+
     var results by remember { mutableStateOf<List<SearchResultItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    val warmPillBg = Color(0xFFF0E8DC)
+    val warmPillText = Color(0xFF14120E)
+    val darkBarBg = Color(0xFF181410)
+    val darkBorder = Color(0xFF332D26)
+    val isFollowingCurrent = query.isNotBlank() && followedShows.contains(query.trim().lowercase())
 
     fun runSearch() {
         val trimmed = query.trim()
@@ -472,56 +492,173 @@ private fun SearchScreen(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0E0B08))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(
-            text = "Search Nyaa",
-            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            leadingIcon = {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = null,
+                    tint = Color(0xFF9A9288)
+                )
+            },
+            placeholder = {
+                Text(
+                    "Search your sources: title, show + S01, year...",
+                    color = Color(0xFF9A9288),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(10.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = darkBarBg,
+                unfocusedContainerColor = darkBarBg,
+                focusedBorderColor = warmPillBg.copy(alpha = 0.6f),
+                unfocusedBorderColor = darkBorder,
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White
+            ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { runSearch() }),
+            modifier = Modifier.fillMaxWidth()
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
+        LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                placeholder = { Text("Search anime...") },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                onClick = { runSearch() },
-                colors = ButtonDefaults.buttonColors(containerColor = WibAccent)
-            ) {
-                Text("Go")
+            item {
+                Surface(
+                    shape = CircleShape,
+                    color = if (!useJackettChip) warmPillBg else darkBarBg,
+                    border = if (!useJackettChip) null else BorderStroke(1.dp, darkBorder),
+                    modifier = Modifier.clickable {
+                        useJackettChip = false
+                        if (query.isNotBlank()) runSearch()
+                    }
+                ) {
+                    Text(
+                        text = selectedSource.name,
+                        color = if (!useJackettChip) warmPillText else Color.White,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                    )
+                }
+            }
+
+            item {
+                Surface(
+                    shape = CircleShape,
+                    color = if (useJackettChip) warmPillBg else darkBarBg,
+                    border = if (useJackettChip) null else BorderStroke(1.dp, darkBorder),
+                    modifier = Modifier.clickable {
+                        useJackettChip = true
+                        showManageSources = true
+                    }
+                ) {
+                    Text(
+                        text = jackettHost,
+                        color = if (useJackettChip) warmPillText else Color.White,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                    )
+                }
+            }
+
+            item {
+                Surface(
+                    shape = CircleShape,
+                    color = darkBarBg,
+                    border = BorderStroke(1.dp, darkBorder),
+                    modifier = Modifier.clickable { showManageSources = true }
+                ) {
+                    Text(
+                        text = "Manage Sources",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                    )
+                }
+            }
+
+            item {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isFollowingCurrent) warmPillBg else darkBarBg,
+                    border = if (isFollowingCurrent) null else BorderStroke(1.dp, darkBorder),
+                    modifier = Modifier.clickable {
+                        val key = query.trim().lowercase()
+                        if (key.isNotEmpty()) {
+                            followedShows = if (followedShows.contains(key)) {
+                                followedShows - key
+                            } else {
+                                followedShows + key
+                            }
+                        }
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Notifications,
+                            contentDescription = null,
+                            tint = if (isFollowingCurrent) warmPillText else Color(0xFFD5CFC7),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isFollowingCurrent) "Following" else "Follow This Show",
+                            color = if (isFollowingCurrent) warmPillText else Color.White,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium)
+                        )
+                    }
+                }
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FeedClient.defaultSources.forEach { source ->
-                FilterChip(
-                    selected = selectedSource.id == source.id,
-                    onClick = {
-                        selectedSource = source
-                        if (query.isNotBlank()) runSearch()
-                    },
-                    label = { Text(source.name) }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Switch(
+                checked = saveToHidden,
+                onCheckedChange = { saveToHidden = it },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = warmPillBg,
+                    checkedTrackColor = Color(0xFF4A4035),
+                    uncheckedThumbColor = warmPillBg,
+                    uncheckedTrackColor = Color(0xFF2B251F),
+                    uncheckedBorderColor = Color.Transparent
                 )
-            }
+            )
+            Text(
+                text = "Save to Hidden",
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium
+            )
         }
 
         if (isLoading) {
-            Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = WibAccent)
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = warmPillBg)
             }
         } else if (errorMessage != null) {
             Text(
                 text = errorMessage!!,
-                color = Color.LightGray,
+                color = Color(0xFFB3ABA1),
                 style = MaterialTheme.typography.bodyMedium
             )
         }
@@ -529,7 +666,8 @@ private fun SearchScreen(
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(results, key = { it.magnetUri }) { item ->
                 Surface(
-                    color = WibCard,
+                    color = darkBarBg,
+                    border = BorderStroke(1.dp, darkBorder),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -543,6 +681,7 @@ private fun SearchScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = item.title,
+                                color = Color.White,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 fontWeight = FontWeight.Medium
@@ -554,15 +693,118 @@ private fun SearchScreen(
                             Text(
                                 text = metaParts.joinToString("  •  "),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = WibAccent
+                                color = warmPillBg
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Stream", tint = WibAccent)
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = "Stream",
+                            tint = warmPillBg
+                        )
                     }
                 }
             }
         }
+    }
+
+    if (showManageSources) {
+        var newName by remember { mutableStateOf("") }
+        var newUrl by remember { mutableStateOf("https://nyaa.si/?page=rss&c=1_2&f=0&q={query}") }
+        var hostInput by remember { mutableStateOf(jackettHost) }
+        var apiKeyInput by remember { mutableStateOf(jackettApiKey) }
+
+        AlertDialog(
+            onDismissRequest = { showManageSources = false },
+            containerColor = Color(0xFF181410),
+            title = { Text("Manage Sources", color = Color.White) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Active Source", style = MaterialTheme.typography.labelMedium, color = warmPillBg)
+                    sources.forEach { src ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (src.id == selectedSource.id) Color(0xFF2B241C) else Color.Transparent)
+                                .clickable {
+                                    selectedSource = src
+                                    useJackettChip = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(src.name, color = Color.White, modifier = Modifier.weight(1f))
+                            if (src.id == selectedSource.id) {
+                                Text("Active", color = warmPillBg, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = darkBorder)
+                    OutlinedTextField(
+                        value = hostInput,
+                        onValueChange = { hostInput = it },
+                        label = { Text("Jackett / Host") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = apiKeyInput,
+                        onValueChange = { apiKeyInput = it },
+                        label = { Text("Jackett API Key") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("Add Source Name") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = newUrl,
+                        onValueChange = { newUrl = it },
+                        label = { Text("RSS / Feed URL ({query})") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = warmPillBg,
+                        contentColor = warmPillText
+                    ),
+                    onClick = {
+                        if (hostInput.isNotBlank()) jackettHost = hostInput.trim()
+                        jackettApiKey = apiKeyInput.trim()
+                        val updatedJackett = FeedSource(
+                            id = "jackett_all",
+                            name = "Jackett (All Indexers)",
+                            urlTemplate = FeedClient.buildJackettUrl(jackettHost, jackettApiKey)
+                        )
+                        sources = sources.map { if (it.id == "jackett_all") updatedJackett else it }
+                        if (selectedSource.id == "jackett_all") selectedSource = updatedJackett
+                        if (newName.isNotBlank() && newUrl.contains("{query}")) {
+                            val added = FeedSource(
+                                id = "custom_${System.currentTimeMillis()}",
+                                name = newName.trim(),
+                                urlTemplate = newUrl.trim()
+                            )
+                            sources = sources + added
+                            selectedSource = added
+                        }
+                        showManageSources = false
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManageSources = false }) {
+                    Text("Close", color = Color.LightGray)
+                }
+            }
+        )
     }
 }
 
@@ -630,12 +872,7 @@ private fun PlayerScreen(
     val context = LocalContext.current
     val exoPlayer = remember {
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                15_000,
-                60_000,
-                1_500,
-                3_000
-            )
+            .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000)
             .build()
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
@@ -655,7 +892,6 @@ private fun PlayerScreen(
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
         } catch (_: Exception) {
-            // Prevents crash if local server isn't ready yet
         }
     }
 
