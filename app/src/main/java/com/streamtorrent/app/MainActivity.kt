@@ -548,11 +548,11 @@ private fun SearchScreen(
                                 fontWeight = FontWeight.Medium
                             )
                             Spacer(Modifier.height(4.dp))
+                            val metaParts = mutableListOf<String>()
+                            if (item.sizeText.isNotBlank()) metaParts.add(item.sizeText)
+                            if (item.seeders.isNotBlank()) metaParts.add("Seeds: ${item.seeders}")
                             Text(
-                                text = listOfNotNull(
-                                    item.sizeText.takeIf { it.isNotBlank() },
-                                    item.seeders.takeIf { it.isNotBlank() }?.let { "Seeds: $it" }
-                                ).joinToString("  •  "),
+                                text = metaParts.joinToString("  •  "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = WibAccent
                             )
