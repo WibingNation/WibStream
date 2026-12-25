@@ -51,6 +51,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            val msg = android.util.Log.getStackTraceString(throwable)
+            runOnUiThread {
+                val tv = android.widget.TextView(this).apply {
+                    text = "CRASH:\n\n$msg"
+                    setTextColor(android.graphics.Color.WHITE)
+                    setBackgroundColor(android.graphics.Color.rgb(40, 10, 10))
+                    setPadding(32, 64, 32, 32)
+                    textSize = 12f
+                    setTextIsSelectable(true)
+                }
+                setContentView(android.widget.ScrollView(this).apply { addView(tv) })
+            }
+            android.os.SystemClock.sleep(5000)
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+
+        engine = TorrentEngine(this)
         engine = TorrentEngine(this)
         db = AppDatabase.get(this)
         engine.start()
