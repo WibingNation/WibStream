@@ -1,4 +1,4 @@
-package com.wibstream.app
+package com.streamtorrent.app
 
 import android.content.Intent
 import android.os.Bundle
