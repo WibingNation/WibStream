@@ -31,12 +31,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// Distinct WibStream palette (deep obsidian + electric cyan + violet accent)
 private val WibBg = Color(0xFF0A0C12)
 private val WibSurface = Color(0xFF131620)
 private val WibCard = Color(0xFF1B2030)
@@ -50,8 +50,6 @@ class MainActivity : ComponentActivity() {
     private var incomingMagnet = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -72,7 +70,6 @@ class MainActivity : ComponentActivity() {
             defaultHandler?.uncaughtException(thread, throwable)
         }
 
-        engine = TorrentEngine(this)
         engine = TorrentEngine(this)
         db = AppDatabase.get(this)
         engine.start()
@@ -134,7 +131,6 @@ fun WibStreamApp(
     val libraryItems by dao.getAll().collectAsState(initial = emptyList())
 
     var selectedTab by remember { mutableStateOf(AppTab.HOME) }
-    var searchQuery by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(incomingMagnet) {
@@ -222,11 +218,11 @@ fun WibStreamApp(
                     onAddClick = { showAddDialog = true }
                 )
                 AppTab.SEARCH -> SearchScreen(
-                    items = libraryItems,
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    onPlayItem = { item ->
-                        engine.startMagnet(item.magnetUri, item.title)
+                    onStreamResult = { title, magnet ->
+                        engine.startMagnet(magnet, title)
+                        scope.launch {
+                            dao.upsert(LibraryItem(magnetUri = magnet, title = title))
+                        }
                         selectedTab = AppTab.PLAYER
                     }
                 )
@@ -279,7 +275,6 @@ private fun HomeScreen(
         contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // Top Brand Bar + Hero Showcase
         item {
             Box(
                 modifier = Modifier
@@ -376,7 +371,7 @@ private fun HomeScreen(
         if (items.isEmpty()) {
             item {
                 Text(
-                    text = "Tap + Magnet above to add your first stream. It will appear here in rows just like a streaming catalog.",
+                    text = "Tap Search to find anime on Nyaa, or tap + Magnet above to add a link directly.",
                     color = Color.Gray,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
@@ -448,20 +443,32 @@ private fun CarouselRow(
 
 @Composable
 private fun SearchScreen(
-    items: List<LibraryItem>,
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onPlayItem: (LibraryItem) -> Unit
+    onStreamResult: (title: String, magnet: String) -> Unit
 ) {
-    var filter by remember { mutableStateOf("All") }
-    val filtered = items.filter { item ->
-        val matchesText = item.title.contains(query, ignoreCase = true)
-        val matchesChip = when (filter) {
-            "In Progress" -> item.progress in 0.01f..0.98f
-            "Completed" -> item.progress >= 0.99f
-            else -> true
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var selectedSource by remember { mutableStateOf(FeedClient.defaultSources.first()) }
+    var results by remember { mutableStateOf<List<SearchResultItem>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun runSearch() {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            isLoading = true
+            errorMessage = null
+            FeedClient.search(selectedSource, trimmed)
+                .onSuccess { list ->
+                    results = list
+                    if (list.isEmpty()) errorMessage = "No results found."
+                }
+                .onFailure { err ->
+                    results = emptyList()
+                    errorMessage = err.message ?: "Search failed."
+                }
+            isLoading = false
         }
-        matchesText && matchesChip
     }
 
     Column(
@@ -469,32 +476,64 @@ private fun SearchScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "Search",
+            text = "Search Nyaa",
             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
         )
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            placeholder = { Text("Find a saved stream...") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                placeholder = { Text("Search anime...") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = { runSearch() },
+                colors = ButtonDefaults.buttonColors(containerColor = WibAccent)
+            ) {
+                Text("Go")
+            }
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("All", "In Progress", "Completed").forEach { label ->
+            FeedClient.defaultSources.forEach { source ->
                 FilterChip(
-                    selected = filter == label,
-                    onClick = { filter = label },
-                    label = { Text(label) }
+                    selected = selectedSource.id == source.id,
+                    onClick = {
+                        selectedSource = source
+                        if (query.isNotBlank()) runSearch()
+                    },
+                    label = { Text(source.name) }
                 )
             }
         }
+
+        if (isLoading) {
+            Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = WibAccent)
+            }
+        } else if (errorMessage != null) {
+            Text(
+                text = errorMessage!!,
+                color = Color.LightGray,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filtered, key = { it.magnetUri }) { item ->
+            items(results, key = { it.magnetUri }) { item ->
                 Surface(
                     color = WibCard,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().clickable { onPlayItem(item) }
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onStreamResult(item.title, item.magnetUri) }
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -502,14 +541,24 @@ private fun SearchScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${(item.progress * 100).toInt()}% downloaded",
+                                text = item.title,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = listOfNotNull(
+                                    item.sizeText.takeIf { it.isNotBlank() },
+                                    item.seeders.takeIf { it.isNotBlank() }?.let { "Seeds: $it" }
+                                ).joinToString("  •  "),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.Gray
+                                color = WibAccent
                             )
                         }
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = WibAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Stream", tint = WibAccent)
                     }
                 }
             }
@@ -580,28 +629,33 @@ private fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val exoPlayer = remember {
-    val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-        .setBufferDurationsMs(
-            /* minBufferMs = */ 15_000,
-            /* maxBufferMs = */ 60_000,
-            /* bufferForPlaybackMs = */ 1_500,
-            /* bufferForPlaybackAfterRebufferMs = */ 3_000
-        )
-        .build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000,
+                60_000,
+                1_500,
+                3_000
+            )
+            .build()
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
+    }
 
-    ExoPlayer.Builder(context)
-        .setLoadControl(loadControl)
-        .build()
-}
     DisposableEffect(Unit) {
         onDispose { exoPlayer.release() }
     }
 
     LaunchedEffect(uiState.streamUrl) {
-        uiState.streamUrl?.let { url ->
+        val url = uiState.streamUrl ?: return@LaunchedEffect
+        if (url.isBlank()) return@LaunchedEffect
+        try {
+            exoPlayer.stop()
             exoPlayer.setMediaItem(MediaItem.fromUri(url))
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
+        } catch (_: Exception) {
+            // Prevents crash if local server isn't ready yet
         }
     }
 
@@ -720,4 +774,4 @@ private fun AddMagnetDialog(
             }
         }
     )
-}}
+}
