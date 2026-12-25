@@ -2,6 +2,8 @@ package com.streamtorrent.app
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
@@ -48,6 +50,16 @@ object FeedClient {
             urlTemplate = "https://nyaa.si/?page=rss&c=1_2&f=0&q={query}"
         ),
         FeedSource(
+            id = "yts",
+            name = "YTS (Movies)",
+            urlTemplate = "https://yts.ag/api/v2/list_movies.json?query_term={query}"
+        ),
+        FeedSource(
+            id = "tpb",
+            name = "The Pirate Bay",
+            urlTemplate = "https://apibay.org/q.php?q={query}"
+        ),
+        FeedSource(
             id = "nyaa_all",
             name = "Nyaa (All)",
             urlTemplate = "https://nyaa.si/?page=rss&f=0&q={query}"
@@ -66,11 +78,17 @@ object FeedClient {
             try {
                 val encoded = URLEncoder.encode(query.trim(), "UTF-8")
                 val finalUrl = source.urlTemplate.replace("{query}", encoded)
-                val xml = httpGet(finalUrl)
+                val body = httpGet(finalUrl)
                     ?: return@withContext Result.failure(
-                        Exception("Could not reach ${source.name}. Check host/API key.")
+                        Exception("Could not reach ${source.name}. Check connection or host/API key.")
                     )
-                Result.success(parseFeedXml(xml, source.name))
+
+                val results = when (source.id) {
+                    "yts" -> parseYtsJson(body, source.name)
+                    "tpb" -> parseTpbJson(body, source.name)
+                    else -> parseFeedXml(body, source.name)
+                }
+                Result.success(results)
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -107,6 +125,69 @@ object FeedClient {
         }
     }
 
+    private fun parseYtsJson(json: String, sourceName: String): List<SearchResultItem> {
+        val results = mutableListOf<SearchResultItem>()
+        val root = JSONObject(json)
+        val data = root.optJSONObject("data") ?: return results
+        val movies = data.optJSONArray("movies") ?: return results
+
+        for (i in 0 until movies.length()) {
+            val movie = movies.optJSONObject(i) ?: continue
+            val movieTitle = movie.optString("title_long").ifBlank { movie.optString("title") }
+            val torrents = movie.optJSONArray("torrents") ?: continue
+
+            for (j in 0 until torrents.length()) {
+                val t = torrents.optJSONObject(j) ?: continue
+                val hash = t.optString("hash")
+                if (hash.isBlank()) continue
+                val quality = t.optString("quality")
+                val type = t.optString("type")
+                val label = listOf(quality, type).filter { it.isNotBlank() }.joinToString(" ")
+                val fullTitle = if (label.isNotBlank()) "$movieTitle [$label]" else movieTitle
+                val dn = URLEncoder.encode(fullTitle, "UTF-8")
+                val magnet = "magnet:?xt=urn:btih:$hash&dn=$dn$defaultTrackers"
+
+                results.add(
+                    SearchResultItem(
+                        title = fullTitle,
+                        magnetUri = magnet,
+                        sizeText = t.optString("size"),
+                        seeders = t.optInt("seeds", 0).toString(),
+                        sourceName = sourceName
+                    )
+                )
+            }
+        }
+        return results
+    }
+
+    private fun parseTpbJson(json: String, sourceName: String): List<SearchResultItem> {
+        val results = mutableListOf<SearchResultItem>()
+        val array = JSONArray(json)
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val name = obj.optString("name")
+            val hash = obj.optString("info_hash")
+            if (name.isBlank() || hash.isBlank() || name == "No results returned") continue
+
+            val sizeBytes = obj.optString("size").toLongOrNull() ?: 0L
+            val seeders = obj.optString("seeders")
+            val dn = URLEncoder.encode(name, "UTF-8")
+            val magnet = "magnet:?xt=urn:btih:$hash&dn=$dn$defaultTrackers"
+
+            results.add(
+                SearchResultItem(
+                    title = name,
+                    magnetUri = magnet,
+                    sizeText = formatBytes(sizeBytes),
+                    seeders = seeders,
+                    sourceName = sourceName
+                )
+            )
+        }
+        return results
+    }
+
     private fun parseFeedXml(xml: String, sourceName: String): List<SearchResultItem> {
         val results = mutableListOf<SearchResultItem>()
         val parser = XmlPullParserFactory.newInstance().apply {
@@ -137,7 +218,6 @@ object FeedClient {
                         sizeText = ""
                         seeders = ""
                     } else if (inItem && tag.endsWith("attr")) {
-                        // Parses Jackett/Torznab <torznab:attr name="..." value="..."/>
                         val attrName = parser.getAttributeValue(null, "name")?.lowercase().orEmpty()
                         val attrVal = parser.getAttributeValue(null, "value").orEmpty().trim()
                         when (attrName) {
