@@ -150,11 +150,12 @@ class TorrentEngine(context: Context) {
                 currentHandle = null
 
                 val params = AddTorrentParams.parseMagnetUri(boostedMagnet)
-                params.savePath(saveDir.absolutePath)
+                params.swig().setSave_path(saveDir.absolutePath)
                 val swigSession = session.swig() ?: return@execute
-                val rawHandle = swigSession.add_torrent(params.swig())
+                val ec = error_code()
+                val rawHandle = swigSession.add_torrent(params.swig(), ec)
                 val handle = TorrentHandle(rawHandle)
-
+                
                 if (handle.isValid) {
                     currentHandle = handle
                     if (handle.status().hasMetadata()) {
