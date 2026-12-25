@@ -125,10 +125,14 @@ fun WibStreamApp(
     }
 
     LaunchedEffect(Unit) {
+        var lastSavedProgress = -1f
+        var lastSavedMagnet = ""
         while (true) {
             engine.refreshStats()
             val s = engine.state.value
-            if (s.activeMagnet.isNotEmpty() && s.activeTitle.isNotEmpty()) {
+            val changed = s.activeMagnet != lastSavedMagnet ||
+                kotlin.math.abs(s.progress - lastSavedProgress) >= 0.01f
+            if (s.activeMagnet.isNotEmpty() && s.activeTitle.isNotEmpty() && changed) {
                 dao.upsert(
                     LibraryItem(
                         magnetUri = s.activeMagnet,
@@ -136,6 +140,8 @@ fun WibStreamApp(
                         progress = s.progress
                     )
                 )
+                lastSavedMagnet = s.activeMagnet
+                lastSavedProgress = s.progress
             }
             delay(1500L)
         }
