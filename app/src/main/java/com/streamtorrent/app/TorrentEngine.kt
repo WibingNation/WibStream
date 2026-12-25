@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.libtorrent4j.AddTorrentParams
 import org.libtorrent4j.AlertListener
 import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionManager
@@ -81,7 +82,6 @@ class TorrentEngine(context: Context) {
             if (isStarted) return@execute
             try {
                 val settings = SettingsPack().apply {
-                    // Enable DHT with active bootstrap nodes so magnets find peers
                     setBoolean(settings_pack.bool_types.enable_dht.swigValue(), true)
                     setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), true)
                     setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), true)
@@ -90,7 +90,6 @@ class TorrentEngine(context: Context) {
                         settings_pack.string_types.dht_bootstrap_nodes.swigValue(),
                         "router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.aelitis.com:6881"
                     )
-                    // Avoid aggressive disk cache/mmap issues on Android
                     setInteger(settings_pack.int_types.connections_limit.swigValue(), 120)
                 }
 
@@ -125,9 +124,23 @@ class TorrentEngine(context: Context) {
 
         executor.execute {
             try {
-                if (!isStarted) start()
+                if (!isStarted) {
+                    val settings = SettingsPack().apply {
+                        setBoolean(settings_pack.bool_types.enable_dht.swigValue(), true)
+                        setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), true)
+                        setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), true)
+                        setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), true)
+                        setString(
+                            settings_pack.string_types.dht_bootstrap_nodes.swigValue(),
+                            "router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.aelitis.com:6881"
+                        )
+                        setInteger(settings_pack.int_types.connections_limit.swigValue(), 120)
+                    }
+                    session.addListener(alertListener)
+                    session.start(SessionParams(settings))
+                    isStarted = true
+                }
 
-                // Safely pause/remove any previous active torrent handle
                 currentHandle?.let { old ->
                     try {
                         if (old.isValid) session.remove(old)
@@ -136,17 +149,16 @@ class TorrentEngine(context: Context) {
                 }
                 currentHandle = null
 
-                session.download(boostedMagnet, saveDir)
+                val params = AddTorrentParams.parseMagnetUri(boostedMagnet)
+                params.savePath(saveDir.absolutePath)
+                val swigSession = session.swig() ?: return@execute
+                val rawHandle = swigSession.add_torrent(params.swig())
+                val handle = TorrentHandle(rawHandle)
 
-                // Find the newly added handle
-                val handles = session.swig()?.torrents
-                if (handles != null && handles.size > 0) {
-                    val last = TorrentHandle(handles[handles.size - 1])
-                    if (last.isValid) {
-                        currentHandle = last
-                        if (last.status().hasMetadata()) {
-                            populateFilesAndStartStream(last)
-                        }
+                if (handle.isValid) {
+                    currentHandle = handle
+                    if (handle.status().hasMetadata()) {
+                        populateFilesAndStartStream(handle)
                     }
                 }
             } catch (t: Throwable) {
@@ -200,12 +212,10 @@ class TorrentEngine(context: Context) {
                 val numFiles = info.files().numFiles()
                 if (index !in 0 until numFiles) return@execute
 
-                // Only download the selected file to save bandwidth and start faster
                 val priorities = Array(numFiles) { i ->
-                    if (i == index) Priority.SEVEN else Priority.IGNORE
+                    if (i == index) Priority.TOP_PRIORITY else Priority.IGNORE
                 }
                 handle.prioritizeFiles(priorities)
-                handle.setFlags(handle.flags())
 
                 val filePath = File(saveDir, info.files().filePath(index))
                 _state.value = _state.value.copy(
@@ -235,7 +245,6 @@ class TorrentEngine(context: Context) {
                 else -> "Downloading ($pct%) • Peers: $peers • Seeds: $seeds"
             }
 
-            // If playing a downloaded/active file and ExoPlayer hasn't received a URI yet, expose the file URI
             var url = _state.value.streamUrl
             val idx = _state.value.selectedIndex
             if (url == null && idx >= 0 && status.hasMetadata()) {
