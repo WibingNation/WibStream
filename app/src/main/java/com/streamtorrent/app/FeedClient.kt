@@ -8,6 +8,7 @@ import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlin.math.roundToLong
 
 data class FeedSource(
     val id: String,
@@ -25,7 +26,22 @@ data class SearchResultItem(
 
 object FeedClient {
 
+    fun buildJackettUrl(host: String, apiKey: String): String {
+        val cleanHost = host.trim()
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .trimEnd('/')
+        val base = if (cleanHost.isEmpty()) "127.0.0.1:9117" else cleanHost
+        val key = URLEncoder.encode(apiKey.trim(), "UTF-8")
+        return "http://$base/api/v2.0/indexers/all/results/torznab/api?apikey=$key&t=search&q={query}"
+    }
+
     val defaultSources = listOf(
+        FeedSource(
+            id = "jackett_all",
+            name = "Jackett (All Indexers)",
+            urlTemplate = buildJackettUrl("127.0.0.1:9117", "")
+        ),
         FeedSource(
             id = "nyaa_en",
             name = "Nyaa (Anime EN)",
@@ -51,8 +67,10 @@ object FeedClient {
                 val encoded = URLEncoder.encode(query.trim(), "UTF-8")
                 val finalUrl = source.urlTemplate.replace("{query}", encoded)
                 val xml = httpGet(finalUrl)
-                    ?: return@withContext Result.failure(Exception("Could not reach ${source.name}"))
-                Result.success(parseNyaaRss(xml, source.name))
+                    ?: return@withContext Result.failure(
+                        Exception("Could not reach ${source.name}. Check host/API key.")
+                    )
+                Result.success(parseFeedXml(xml, source.name))
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -77,7 +95,19 @@ object FeedClient {
         }
     }
 
-    private fun parseNyaaRss(xml: String, sourceName: String): List<SearchResultItem> {
+    private fun formatBytes(bytes: Long): String {
+        if (bytes <= 0L) return ""
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1024.0) {
+            val gb = (mb / 1024.0 * 100.0).roundToLong() / 100.0
+            "$gb GB"
+        } else {
+            val rounded = (mb * 10.0).roundToLong() / 10.0
+            "$rounded MB"
+        }
+    }
+
+    private fun parseFeedXml(xml: String, sourceName: String): List<SearchResultItem> {
         val results = mutableListOf<SearchResultItem>()
         val parser = XmlPullParserFactory.newInstance().apply {
             isNamespaceAware = false
@@ -88,6 +118,7 @@ object FeedClient {
         var tag = ""
         var title = ""
         var link = ""
+        var magnetAttr = ""
         var infoHash = ""
         var sizeText = ""
         var seeders = ""
@@ -101,9 +132,29 @@ object FeedClient {
                         inItem = true
                         title = ""
                         link = ""
+                        magnetAttr = ""
                         infoHash = ""
                         sizeText = ""
                         seeders = ""
+                    } else if (inItem && tag.endsWith("attr")) {
+                        // Parses Jackett/Torznab <torznab:attr name="..." value="..."/>
+                        val attrName = parser.getAttributeValue(null, "name")?.lowercase().orEmpty()
+                        val attrVal = parser.getAttributeValue(null, "value").orEmpty().trim()
+                        when (attrName) {
+                            "seeders" -> if (attrVal.isNotEmpty()) seeders = attrVal
+                            "magneturl" -> if (attrVal.startsWith("magnet:?")) magnetAttr = attrVal
+                            "infohash" -> if (attrVal.isNotEmpty()) infoHash = attrVal
+                            "size" -> if (sizeText.isEmpty()) {
+                                attrVal.toLongOrNull()?.let { sizeText = formatBytes(it) }
+                            }
+                        }
+                    } else if (inItem && tag == "enclosure") {
+                        val encUrl = parser.getAttributeValue(null, "url").orEmpty()
+                        if (encUrl.startsWith("magnet:?")) magnetAttr = encUrl
+                        val encLen = parser.getAttributeValue(null, "length")?.toLongOrNull()
+                        if (sizeText.isEmpty() && encLen != null) {
+                            sizeText = formatBytes(encLen)
+                        }
                     }
                 }
                 XmlPullParser.TEXT -> if (inItem) {
@@ -113,7 +164,9 @@ object FeedClient {
                             tag == "title" && title.isEmpty() -> title = text
                             tag == "link" && link.isEmpty() -> link = text
                             tag.endsWith("infohash") -> infoHash = text
-                            tag.endsWith("size") -> sizeText = text
+                            tag.endsWith("size") -> {
+                                sizeText = text.toLongOrNull()?.let { formatBytes(it) } ?: text
+                            }
                             tag.endsWith("seeders") -> seeders = text
                         }
                     }
@@ -122,6 +175,7 @@ object FeedClient {
                     val endTag = parser.name.lowercase()
                     if (endTag == "item" && inItem) {
                         val magnet = when {
+                            magnetAttr.startsWith("magnet:?") -> magnetAttr
                             link.startsWith("magnet:?") -> link
                             infoHash.isNotEmpty() -> {
                                 val dn = URLEncoder.encode(title, "UTF-8")
