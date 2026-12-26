@@ -1,11 +1,9 @@
 package com.streamtorrent.app
 
-import android.net.Uri
-import android.widget.Toast
-import androidx.core.content.FileProvider
-import java.io.File
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
@@ -39,13 +37,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 private val WibBg = Color(0xFF0A0C12)
 private val WibSurface = Color(0xFF131620)
@@ -874,114 +869,6 @@ private fun PlayerScreen(
     onSelectEpisode: (Int) -> Unit
 ) {
     val context = LocalContext.current
-    val exoPlayer = remember {
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000)
-            .build()
-        ExoPlayer.Builder(context)
-            .setLoadControl(loadControl)
-            .build()
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { exoPlayer.release() }
-    }
-
-    LaunchedEffect(uiState.streamUrl) {
-        val url = uiState.streamUrl ?: return@LaunchedEffect
-        if (url.isBlank()) return@LaunchedEffect
-        try {
-            exoPlayer.stop()
-            exoPlayer.setMediaItem(MediaItem.fromUri(url))
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-        } catch (_: Exception) {
-        }
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = true
-                }
-            },
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
-        )
-
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = uiState.activeTitle.ifEmpty { "No active stream" },
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            LinearProgressIndicator(
-                progress = { uiState.progress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth(),
-                color = WibAccent
-            )
-            Text(
-                text = "${uiState.status}  •  ${uiState.downloadRateKbs} KB/s",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.LightGray
-            )
-        }
-
-        if (uiState.files.size > 1) {
-            Text(
-                text = "Files / Episodes",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-            )
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(uiState.files, key = { it.index }) { file ->
-                    val isSelected = file.index == uiState.selectedIndex
-                    Surface(
-                        color = if (isSelected) Color(0xFF132D3B) else WibCard,
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth().clickable { onSelectEpisode(file.index) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = file.name,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                                color = if (isSelected) WibAccent else Color.White
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "${file.sizeMb} MB",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.Gray
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlayerScreen(
-    uiState: StreamUiState,
-    onSelectEpisode: (Int) -> Unit
-) {
-    val context = LocalContext.current
 
     fun openInVlc(rawUrl: String) {
         try {
@@ -1005,7 +892,6 @@ private fun PlayerScreen(
             try {
                 context.startActivity(vlcIntent)
             } catch (_: Exception) {
-                // Fallback: let Android open any installed video player
                 val chooser = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(contentUri, "video/*")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1015,114 +901,4 @@ private fun PlayerScreen(
         } catch (e: Exception) {
             Toast.makeText(
                 context,
-                "Could not open VLC: ${e.message}",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Surface(
-            color = WibCard,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = uiState.activeTitle.ifEmpty { "No active stream" },
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                LinearProgressIndicator(
-                    progress = { uiState.progress.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = WibAccent
-                )
-                Text(
-                    text = "${uiState.status}  •  ${uiState.downloadRateKbs} KB/s",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.LightGray
-                )
-                Button(
-                    onClick = {
-                        val url = uiState.streamUrl
-                        if (url.isNullOrBlank()) {
-                            Toast.makeText(
-                                context,
-                                "Waiting for metadata / download to start first...",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            openInVlc(url)
-                        }
-                    },
-                    enabled = !uiState.streamUrl.isNullOrBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = WibAccent),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (!uiState.streamUrl.isNullOrBlank()) {
-                            "Open in VLC"
-                        } else {
-                            "Waiting for file..."
-                        }
-                    )
-                }
-            }
-        }
-
-        if (uiState.files.size > 1) {
-            Text(
-                text = "Files / Episodes",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(uiState.files, key = { it.index }) { file ->
-                    val isSelected = file.index == uiState.selectedIndex
-                    Surface(
-                        color = if (isSelected) Color(0xFF132D3B) else WibCard,
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectEpisode(file.index) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = file.name,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                                color = if (isSelected) WibAccent else Color.White
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "${file.sizeMb} MB",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.Gray
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
+                "Could not open VLC
